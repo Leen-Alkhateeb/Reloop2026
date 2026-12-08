@@ -340,6 +340,7 @@ return [
     'rewards_for_impact' => 'Rewards for real impact',
     'about_rewards_description' => 'Approved activities earn points. The AI result is an estimate and is always reviewable.',
     'ai_scan_success' => 'AI estimates are ready for human review.',
+    'ai_scan_success_partial' => ':count photo(s) were excluded because they do not clearly show the electronic device. The analysis used the remaining photos and is ready for human review.',
     'ai_scan_failed' => 'Your photos were saved for admin review, but AI analysis could not complete.',
     'ai_scan_error_ai_timeout' => 'The image analysis request timed out. Your photos are saved; please retry shortly.',
     'ai_scan_error_ai_service_error' => 'The AI provider could not complete this scan. Your photos are saved; please retry shortly.',

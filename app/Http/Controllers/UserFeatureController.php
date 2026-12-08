@@ -1,7 +1,7 @@
 <?php
 namespace App\Http\Controllers;
 
-use App\Models\{AuditLog,Conversation,Friendship,Message,Order,Product,ProductImage,Reward,SaleFinancialRecord,Submission,SubmissionImage,User};
+use App\Models\{Conversation,Friendship,Order,Product,Reward,SaleFinancialRecord,Submission,SubmissionImage,User};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -169,7 +169,7 @@ class UserFeatureController extends Controller
             return $s;
         });
 
-        $this->analyzeInspection($submission);
+        $rejectedCount=$this->analyzeInspection($submission);
         $submission->refresh();
         if ($redirect = $this->discardRejectedInspection($submission)) {
             return $redirect;
@@ -179,7 +179,7 @@ class UserFeatureController extends Controller
         }
         return redirect()->route('user.inspections.show',$submission)->with(
             $submission->ai_error?'warning':'status',
-            $submission->ai_error?$this->inspectionAnalysisMessage($submission->ai_error):__('ui.ai_scan_success')
+            $submission->ai_error?$this->inspectionAnalysisMessage($submission->ai_error):$this->scanSuccessMessage($rejectedCount)
         );
     }
 
@@ -195,7 +195,7 @@ class UserFeatureController extends Controller
         }
 
         $submission->update(['status'=>'pending_ai','ai_error'=>null]);
-        $this->analyzeInspection($submission);
+        $rejectedCount=$this->analyzeInspection($submission);
         $submission->refresh();
         if ($redirect = $this->discardRejectedInspection($submission)) {
             return $redirect;
@@ -206,7 +206,7 @@ class UserFeatureController extends Controller
 
         return redirect()->route('user.inspections.show',$submission)->with(
             $submission->ai_error?'warning':'status',
-            $submission->ai_error?$this->inspectionAnalysisMessage($submission->ai_error):__('ui.ai_scan_success')
+            $submission->ai_error?$this->inspectionAnalysisMessage($submission->ai_error):$this->scanSuccessMessage($rejectedCount)
         );
     }
 
@@ -237,7 +237,8 @@ class UserFeatureController extends Controller
         return trans()->has($translationKey) ? __($translationKey) : __('ui.ai_scan_failed');
     }
 
-    private function analyzeInspection(Submission $submission): void
+    /** @return int number of photos discarded because they were not valid device photos */
+    private function analyzeInspection(Submission $submission): int
     {
         try {
             $images=$submission->images->map(fn (SubmissionImage $image): array => [
@@ -263,6 +264,7 @@ class UserFeatureController extends Controller
                 'model'=>$analysis['model'],
                 'provider'=>$analysis['provider'],
             ]);
+            $rejectedCount=$this->discardRejectedPhotos($submission, $analysis['rejected_indexes'] ?? []);
             $submission->update([
                 'device_type'=>$analysis['detected_item'] !== 'Unknown' ? $analysis['detected_item'] : $submission->device_type,
                 'condition'=>$analysis['detected_condition'],
@@ -271,6 +273,8 @@ class UserFeatureController extends Controller
                 'status'=>'pending_admin',
                 'ai_error'=>null,
             ]);
+
+            return $rejectedCount;
         } catch (ImageAnalysisException $exception) {
             $errorCode=$exception->reason;
             Log::warning('AI image analysis failed.', ['submission_id'=>$submission->id,'error_code'=>$errorCode]);
@@ -279,6 +283,38 @@ class UserFeatureController extends Controller
             Log::error('AI image analysis failed unexpectedly.', ['submission_id'=>$submission->id,'error_code'=>'ai_service_error']);
             $submission->update(['status'=>'pending_ai','ai_error'=>'ai_service_error']);
         }
+
+        return 0;
+    }
+
+    /** @param array<int,int> $rejectedIndexes zero-based positions in the ordered photo list */
+    private function discardRejectedPhotos(Submission $submission, array $rejectedIndexes): int
+    {
+        if ($rejectedIndexes === []) {
+            return 0;
+        }
+
+        $images=$submission->images()->get()->values();
+        $rejected=$images->filter(fn (SubmissionImage $image, int $i): bool => in_array($i, $rejectedIndexes, true));
+        if ($rejected->isEmpty() || $rejected->count() >= $images->count()) {
+            return 0;
+        }
+
+        DB::transaction(function () use ($submission, $rejected): void {
+            $rejected->each->delete();
+            $submission->images()->orderBy('sort_order')->get()->each(
+                fn (SubmissionImage $image, int $i) => $image->update(['sort_order'=>$i,'is_primary'=>$i===0])
+            );
+        });
+
+        return $rejected->count();
+    }
+
+    private function scanSuccessMessage(int $rejectedCount): string
+    {
+        return $rejectedCount>0
+            ? __('ui.ai_scan_success_partial',['count'=>$rejectedCount])
+            : __('ui.ai_scan_success');
     }
 
     private function notifyAdminsOfInspection(Submission $submission): void
